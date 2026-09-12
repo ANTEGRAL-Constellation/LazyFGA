@@ -4,3 +4,4 @@
 export * from "./ir-to-dsl"; // lazyfga-3: IR → .fga DSL + AuthModel JSON
 export * from "./dsl-to-ir"; // lazyfga-4: .fga → IR (subset 안에서만)
 export * from "./coverage"; // lazyfga-4: subset 경계 판정
+export * from "./condition-to-cel";

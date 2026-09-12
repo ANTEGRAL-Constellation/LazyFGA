@@ -1,77 +1,133 @@
 import type { AuditEntry } from "@lazyfga/shared";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, apiRequest, errorMessage } from "../../lib/api";
+import { useSessionStore } from "../../store/sessionStore";
 
-// vite dev proxy(/api → api)를 거친다.
-const API_BASE = "/api";
+type AuditResponse = { entries?: AuditEntry[]; nextCursor?: string };
 
 export function useAudit(): {
-  token: string;
-  setToken(t: string): void;
   action: string;
-  setAction(a: string): void;
+  setAction(action: string): void;
   actor: string;
-  setActor(a: string): void;
+  setActor(actor: string): void;
   entries: AuditEntry[];
   hasMore: boolean;
+  hasToken: boolean;
+  hasLoaded: boolean;
   loading: boolean;
   error?: string;
   load(more?: boolean): Promise<void>;
 } {
-  const [token, setToken] = useState("");
+  const token = useSessionStore((state) => state.token);
+  const dataRevision = useSessionStore((state) => state.dataRevision);
   const [action, setActionState] = useState("");
   const [actor, setActorState] = useState("");
   const [entries, setEntries] = useState<AuditEntry[]>([]);
-  const [cursor, setCursor] = useState<string | undefined>();
-  // 필터가 바뀌면 페이지네이션 커서를 리셋한다(낡은 커서로 'Load more' 방지).
-  const setAction = (a: string): void => {
-    setActionState(a);
-    setCursor(undefined);
-  };
-  const setActor = (a: string): void => {
-    setActorState(a);
-    setCursor(undefined);
-  };
+  const [cursor, setCursor] = useState<string>();
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | undefined>();
+  const [error, setError] = useState<string>();
+  const controller = useRef<AbortController | undefined>(undefined);
+  const requestVersion = useRef(0);
+  const loadingRef = useRef(false);
 
-  async function load(more = false): Promise<void> {
-    setLoading(true);
+  const clearResults = useCallback((): void => {
+    requestVersion.current += 1;
+    controller.current?.abort();
+    controller.current = undefined;
+    loadingRef.current = false;
+    setLoading(false);
+    setEntries([]);
+    setCursor(undefined);
+    setHasLoaded(false);
     setError(undefined);
-    try {
-      const params = new URLSearchParams();
-      if (action) params.set("action", action);
-      if (actor) params.set("actor", actor);
-      if (more && cursor) params.set("cursor", cursor);
-      const res = await fetch(`${API_BASE}/audit?${params.toString()}`, {
-        headers: token ? { authorization: `Bearer ${token}` } : {},
-      });
-      if (res.status === 401 || res.status === 403) {
-        setError("admin token required");
+  }, []);
+
+  useEffect(() => {
+    clearResults();
+  }, [clearResults, token, dataRevision]);
+
+  const setAction = useCallback(
+    (nextAction: string): void => {
+      setActionState(nextAction);
+      clearResults();
+    },
+    [clearResults],
+  );
+
+  const setActor = useCallback(
+    (nextActor: string): void => {
+      setActorState(nextActor);
+      clearResults();
+    },
+    [clearResults],
+  );
+
+  const load = useCallback(
+    async (more = false): Promise<void> => {
+      if (!token) {
+        clearResults();
+        setError("Add an admin token in Connection settings.");
         return;
       }
-      if (!res.ok) {
-        setError(`audit query failed: HTTP ${res.status}`);
-        return;
+      if (loadingRef.current || (more && !cursor)) return;
+      loadingRef.current = true;
+      const version = ++requestVersion.current;
+      controller.current?.abort();
+      const signalController = new AbortController();
+      controller.current = signalController;
+      const currentCursor = more ? cursor : undefined;
+      const currentAction = action.trim();
+      const currentActor = actor.trim();
+      const params = new URLSearchParams({ limit: "50" });
+      if (currentAction) params.set("action", currentAction);
+      if (currentActor) params.set("actor", currentActor);
+      if (currentCursor) params.set("cursor", currentCursor);
+      setLoading(true);
+      setError(undefined);
+      if (!more) {
+        setEntries([]);
+        setCursor(undefined);
+        setHasLoaded(true);
       }
-      const data = (await res.json()) as { entries: AuditEntry[]; nextCursor?: string };
-      setEntries((prev) => (more ? [...prev, ...data.entries] : data.entries));
-      setCursor(data.nextCursor);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }
+      try {
+        const data = await apiRequest<AuditResponse>(`/audit?${params.toString()}`, {
+          signal: signalController.signal,
+        });
+        if (version !== requestVersion.current) return;
+        const nextEntries = data.entries ?? [];
+        setEntries((previous) => (more ? [...previous, ...nextEntries] : nextEntries));
+        setCursor(data.nextCursor || undefined);
+      } catch (caught) {
+        if (version !== requestVersion.current || signalController.signal.aborted) return;
+        if (
+          !more ||
+          (caught instanceof ApiError && (caught.status === 401 || caught.status === 403))
+        ) {
+          setEntries([]);
+          setCursor(undefined);
+          setHasLoaded(false);
+        }
+        setError(errorMessage(caught));
+      } finally {
+        if (version === requestVersion.current) {
+          loadingRef.current = false;
+          setLoading(false);
+        }
+      }
+    },
+    [action, actor, clearResults, cursor, token],
+  );
 
   return {
-    token,
-    setToken,
     action,
     setAction,
     actor,
     setActor,
     entries,
     hasMore: cursor !== undefined,
+    hasToken: token.length > 0,
+    hasLoaded,
     loading,
     error,
     load,

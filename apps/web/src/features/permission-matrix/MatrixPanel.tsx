@@ -1,212 +1,369 @@
+import { FormEvent, useEffect, useRef, useState } from "react";
 import type { SubjectRef } from "@lazyfga/shared";
 import { useModelStore } from "../../store/modelStore";
 import { useMatrix } from "./useMatrix";
 
-function buildRefs(hasUser: boolean, groups: string[]): SubjectRef[] {
-  const refs: SubjectRef[] = [];
-  if (hasUser) refs.push({ kind: "user" });
-  for (const g of groups) refs.push({ kind: "group", group: g, relation: "member" });
-  return refs;
-}
-
 export function MatrixPanel() {
-  const selectedType = useModelStore((s) => s.selectedType);
-  const close = useModelStore((s) => s.setSelected);
+  const selectedType = useModelStore((state) => state.selectedType);
+  const close = useModelStore((state) => state.setSelected);
   if (!selectedType) return null;
-  return <MatrixPanelInner typeName={selectedType} onClose={() => close(null)} />;
+  return (
+    <MatrixPanelInner key={selectedType} typeName={selectedType} onClose={() => close(null)} />
+  );
 }
 
 function MatrixPanelInner({ typeName, onClose }: { typeName: string; onClose: () => void }) {
-  const m = useMatrix(typeName);
+  const matrix = useMatrix(typeName);
+  const mutationError = useModelStore((state) => state.mutationError);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [roleName, setRoleName] = useState("");
+  const [permissionName, setPermissionName] = useState("");
+  const [initialRole, setInitialRole] = useState("");
+  const grantingRole = matrix.roles.some((role) => role.name === initialRole)
+    ? initialRole
+    : (matrix.roles[0]?.name ?? "");
+  const [renaming, setRenaming] = useState<{ kind: "role" | "permission"; from: string } | null>(
+    null,
+  );
+  const [renameValue, setRenameValue] = useState("");
 
-  const groupsOf = (role: string): string[] => {
-    const r = m.roles.find((x) => x.name === role);
-    return (r?.assignableBy ?? [])
-      .filter((ref): ref is Extract<SubjectRef, { kind: "group" }> => ref.kind === "group")
-      .map((ref) => ref.group);
-  };
-  const hasUser = (role: string): boolean =>
-    !!m.roles.find((x) => x.name === role)?.assignableBy.some((ref) => ref.kind === "user");
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
 
+  const refsFor = (role: string): SubjectRef[] =>
+    matrix.roles.find((item) => item.name === role)?.assignableBy ?? [];
+  const hasUser = (role: string) => refsFor(role).some((ref) => ref.kind === "user");
+  const hasGroup = (role: string, group: string) =>
+    refsFor(role).some((ref) => ref.kind === "group" && ref.group === group);
   const toggleUser = (role: string) => {
-    m.setRoleAssignableBy(role, buildRefs(!hasUser(role), groupsOf(role)));
+    const refs = refsFor(role);
+    matrix.setRoleAssignableBy(
+      role,
+      hasUser(role) ? refs.filter((ref) => ref.kind !== "user") : [...refs, { kind: "user" }],
+    );
   };
-  const toggleGroup = (role: string, g: string) => {
-    const cur = groupsOf(role);
-    const next = cur.includes(g) ? cur.filter((x) => x !== g) : [...cur, g];
-    m.setRoleAssignableBy(role, buildRefs(hasUser(role), next));
+  const toggleGroup = (role: string, group: string) => {
+    const refs = refsFor(role);
+    matrix.setRoleAssignableBy(
+      role,
+      hasGroup(role, group)
+        ? refs.filter((ref) => ref.kind !== "group" || ref.group !== group)
+        : [...refs, { kind: "group", group, relation: "member" }],
+    );
+  };
+  const submitRole = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (roleName.trim()) {
+      matrix.addRole(roleName.trim());
+      if (!useModelStore.getState().mutationError) setRoleName("");
+    }
+  };
+  const submitPermission = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (permissionName.trim() && grantingRole) {
+      matrix.addPermission(permissionName.trim(), grantingRole);
+      if (!useModelStore.getState().mutationError) setPermissionName("");
+    }
+  };
+  const submitRename = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!renaming || !renameValue.trim() || renameValue.trim() === renaming.from) return;
+    if (renaming.kind === "role") matrix.renameRole(renaming.from, renameValue.trim());
+    else matrix.renamePermission(renaming.from, renameValue.trim());
+    if (!useModelStore.getState().mutationError) setRenaming(null);
+  };
+  const startRename = (kind: "role" | "permission", from: string) => {
+    setRenaming({ kind, from });
+    setRenameValue(from);
   };
 
   return (
-    <div className="lf-matrix" data-testid="matrix-panel">
-      <div className="lf-matrix-head">
-        <h2>
-          <code>{typeName}</code> — roles × permissions
-        </h2>
-        <button data-testid="close-matrix" onClick={onClose}>
-          close
+    <dialog
+      ref={dialog}
+      className="lf-matrix"
+      data-testid="matrix-panel"
+      onCancel={onClose}
+      aria-labelledby="matrix-title"
+    >
+      <div className="lf-panel-head">
+        <div>
+          <p className="lf-eyebrow">Resource permissions</p>
+          <h2 id="matrix-title">
+            <code>{typeName}</code> roles × permissions
+          </h2>
+        </div>
+        <button
+          autoFocus
+          className="lf-button-ghost"
+          data-testid="close-matrix"
+          type="button"
+          onClick={onClose}
+        >
+          Close
         </button>
       </div>
-
-      {m.readOnly && <p className="lf-readonly-badge">read-only model</p>}
-
-      {m.errors.length > 0 && (
+      <p className="lf-sub">
+        Choose which roles grant each permission. Assignment restrictions keep existing conditions
+        when you toggle a subject type.
+      </p>
+      {matrix.readOnly && (
+        <p className="lf-callout">
+          This advanced model is read-only. Edit its DSL source rather than this matrix.
+        </p>
+      )}
+      {mutationError && (
+        <p className="lf-errors" role="alert">
+          {mutationError}
+        </p>
+      )}
+      {matrix.errors.length > 0 && (
         <ul className="lf-errors" data-testid="matrix-errors">
-          {m.errors.map((e, i) => (
-            <li key={i}>
-              <code>{e.code}</code> {e.message}
+          {matrix.errors.map((error, index) => (
+            <li key={index}>
+              <code>{error.code}</code> {error.message}
             </li>
           ))}
         </ul>
       )}
 
-      <table className="lf-matrix-table">
-        <thead>
-          <tr>
-            <th>permission \ role</th>
-            {m.roles.map((r) => (
-              <th key={r.name}>{r.name}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {m.permissions.map((p) => (
-            <tr key={p.name}>
-              <th>
-                can_{p.name}
-                <button
-                  className="lf-mini"
-                  data-testid={`rename-perm-${p.name}`}
-                  disabled={m.readOnly}
-                  onClick={() => {
-                    const to = window.prompt("Rename permission to", p.name)?.trim();
-                    if (to && to !== p.name) m.renamePermission(p.name, to);
-                  }}
-                >
-                  ✎
-                </button>
-                <button
-                  className="lf-mini"
-                  data-testid={`remove-perm-${p.name}`}
-                  disabled={m.readOnly}
-                  onClick={() => m.removePermission(p.name)}
-                >
-                  ×
-                </button>
-              </th>
-              {m.roles.map((r) => (
-                <td key={r.name}>
-                  <input
-                    type="checkbox"
-                    data-testid={`cell-${p.name}-${r.name}`}
-                    checked={p.grantedByRoles.includes(r.name)}
-                    disabled={m.readOnly}
-                    onChange={() => m.toggleCell(p.name, r.name)}
-                  />
-                </td>
-              ))}
-            </tr>
-          ))}
-          {m.permissions.length === 0 && (
+      <div className="lf-table-wrap">
+        <table className="lf-matrix-table">
+          <caption>Permission grants for {typeName}</caption>
+          <thead>
             <tr>
-              <td colSpan={m.roles.length + 1}>no permissions yet</td>
+              <th scope="col">Permission</th>
+              {matrix.roles.map((role) => (
+                <th key={role.name} scope="col">
+                  {role.name}
+                </th>
+              ))}
+              <th scope="col">Manage</th>
             </tr>
-          )}
-        </tbody>
-      </table>
-
-      <div className="lf-matrix-actions">
-        <button
-          data-testid="add-role"
-          disabled={m.readOnly}
-          onClick={() => {
-            const n = window.prompt("New role name")?.trim();
-            if (n) m.addRole(n);
-          }}
-        >
-          + role
-        </button>
-        <button
-          data-testid="add-permission"
-          disabled={m.readOnly}
-          onClick={() => {
-            const n = window.prompt("New permission (action) name")?.trim();
-            if (n) m.addPermission(n);
-          }}
-        >
-          + permission
-        </button>
+          </thead>
+          <tbody>
+            {matrix.permissions.map((permission) => (
+              <tr key={permission.name}>
+                <th scope="row">can_{permission.name}</th>
+                {matrix.roles.map((role) => (
+                  <td key={role.name}>
+                    <label className="lf-check-label">
+                      <input
+                        type="checkbox"
+                        data-testid={`cell-${permission.name}-${role.name}`}
+                        checked={permission.grantedByRoles.includes(role.name)}
+                        disabled={matrix.readOnly}
+                        onChange={() => matrix.toggleCell(permission.name, role.name)}
+                      />
+                      <span className="lf-sr-only">
+                        Grant {permission.name} to {role.name}
+                      </span>
+                    </label>
+                  </td>
+                ))}
+                <td className="lf-row">
+                  <button
+                    className="lf-button-ghost"
+                    data-testid={`rename-perm-${permission.name}`}
+                    disabled={matrix.readOnly}
+                    type="button"
+                    onClick={() => startRename("permission", permission.name)}
+                  >
+                    Rename
+                  </button>
+                  <button
+                    className="lf-button-danger"
+                    data-testid={`remove-perm-${permission.name}`}
+                    disabled={matrix.readOnly}
+                    type="button"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Remove permission ${permission.name}? This cannot be undone.`,
+                        )
+                      )
+                        matrix.removePermission(permission.name);
+                    }}
+                  >
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {matrix.permissions.length === 0 && (
+              <tr>
+                <td colSpan={matrix.roles.length + 2}>
+                  <div className="lf-empty-state">No permissions yet. Add an action below.</div>
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
 
-      <section className="lf-roles-editor">
-        <h3>Roles — assignable by</h3>
-        {m.roles.map((r) => (
-          <div key={r.name} className="lf-role-row" data-testid={`role-${r.name}`}>
-            <strong>{r.name}</strong>
-            <label>
-              <input
-                type="checkbox"
-                checked={hasUser(r.name)}
-                disabled={m.readOnly}
-                onChange={() => toggleUser(r.name)}
-              />
-              user
-            </label>
-            {m.groups.map((g) => (
-              <label key={g}>
-                <input
-                  type="checkbox"
-                  checked={groupsOf(r.name).includes(g)}
-                  disabled={m.readOnly}
-                  onChange={() => toggleGroup(r.name, g)}
-                />
-                {g}#member
-              </label>
-            ))}
-            <button
-              className="lf-mini"
-              disabled={m.readOnly}
-              onClick={() => {
-                const to = window.prompt("Rename role to", r.name)?.trim();
-                if (to && to !== r.name) m.renameRole(r.name, to);
-              }}
+      <div className="lf-form-grid">
+        <form className="lf-card" onSubmit={submitRole}>
+          <label className="lf-field">
+            New role
+            <input
+              data-testid="new-role-name"
+              value={roleName}
+              onChange={(event) => setRoleName(event.target.value)}
+              disabled={matrix.readOnly}
+              placeholder="editor"
+              required
+            />
+          </label>
+          <button
+            className="lf-button-primary"
+            data-testid="add-role"
+            disabled={matrix.readOnly}
+            type="submit"
+          >
+            Add role
+          </button>
+        </form>
+        <form className="lf-card" onSubmit={submitPermission}>
+          <label className="lf-field">
+            New permission
+            <input
+              data-testid="new-permission-name"
+              value={permissionName}
+              onChange={(event) => setPermissionName(event.target.value)}
+              disabled={matrix.readOnly}
+              placeholder="publish"
+              required
+            />
+          </label>
+          <label className="lf-field">
+            Initially granted to
+            <select
+              value={grantingRole}
+              onChange={(event) => setInitialRole(event.target.value)}
+              disabled={matrix.readOnly || matrix.roles.length === 0}
+              required
             >
-              rename
+              {!matrix.roles.length && <option value="">Add a role first</option>}
+              {matrix.roles.map((role) => (
+                <option key={role.name} value={role.name}>
+                  {role.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="lf-button-primary"
+            data-testid="add-permission"
+            disabled={matrix.readOnly || !grantingRole}
+            type="submit"
+          >
+            Add permission
+          </button>
+        </form>
+      </div>
+
+      {renaming && (
+        <form className="lf-card lf-rename-form" onSubmit={submitRename}>
+          <label className="lf-field">
+            Rename {renaming.kind} <code>{renaming.from}</code>
+            <input
+              autoFocus
+              value={renameValue}
+              onChange={(event) => setRenameValue(event.target.value)}
+              disabled={matrix.readOnly}
+              required
+            />
+          </label>
+          <div className="lf-actions">
+            <button className="lf-button-primary" type="submit" disabled={matrix.readOnly}>
+              Save name
             </button>
-            <button
-              className="lf-mini"
-              data-testid={`remove-role-${r.name}`}
-              disabled={m.readOnly}
-              onClick={() => m.removeRole(r.name)}
-            >
-              remove
+            <button className="lf-button-ghost" type="button" onClick={() => setRenaming(null)}>
+              Cancel
             </button>
           </div>
-        ))}
-      </section>
+        </form>
+      )}
 
-      {m.parents.length > 0 && (
-        <section className="lf-inherit-editor">
-          <h3>Inherit permission from parents</h3>
-          {m.permissions.map((p) => (
-            <div key={p.name} className="lf-inherit-row">
-              <span>can_{p.name}</span>
-              {m.parents.map((par) => (
-                <label key={par.relationName}>
+      <section className="lf-roles-editor">
+        <h3>Who can receive each role</h3>
+        {matrix.roles.length === 0 ? (
+          <div className="lf-empty-state">Add a role to define direct assignments.</div>
+        ) : (
+          matrix.roles.map((role) => (
+            <div key={role.name} className="lf-role-row" data-testid={`role-${role.name}`}>
+              <strong>{role.name}</strong>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={hasUser(role.name)}
+                  disabled={matrix.readOnly}
+                  onChange={() => toggleUser(role.name)}
+                />{" "}
+                user
+              </label>
+              {matrix.groups.map((group) => (
+                <label key={group}>
                   <input
                     type="checkbox"
-                    data-testid={`inherit-${p.name}-${par.relationName}`}
-                    checked={p.inheritFromParents.includes(par.relationName)}
-                    disabled={m.readOnly}
-                    onChange={() => m.toggleInherit(p.name, par.relationName)}
-                  />
-                  from {par.relationName} [{par.parentTypes.join(", ")}]
+                    checked={hasGroup(role.name, group)}
+                    disabled={matrix.readOnly}
+                    onChange={() => toggleGroup(role.name, group)}
+                  />{" "}
+                  {group}#member
+                </label>
+              ))}
+              <button
+                className="lf-button-ghost"
+                disabled={matrix.readOnly}
+                type="button"
+                onClick={() => startRename("role", role.name)}
+              >
+                Rename
+              </button>
+              <button
+                className="lf-button-danger"
+                data-testid={`remove-role-${role.name}`}
+                disabled={matrix.readOnly}
+                type="button"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Remove role ${role.name}? Its permission grants will be removed.`,
+                    )
+                  )
+                    matrix.removeRole(role.name);
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          ))
+        )}
+      </section>
+
+      {matrix.parents.length > 0 && (
+        <section className="lf-inherit-editor">
+          <h3>Inherit permissions from parents</h3>
+          {matrix.permissions.map((permission) => (
+            <div key={permission.name} className="lf-inherit-row">
+              <span>can_{permission.name}</span>
+              {matrix.parents.map((parent) => (
+                <label key={parent.relationName}>
+                  <input
+                    type="checkbox"
+                    data-testid={`inherit-${permission.name}-${parent.relationName}`}
+                    checked={permission.inheritFromParents.includes(parent.relationName)}
+                    disabled={matrix.readOnly}
+                    onChange={() => matrix.toggleInherit(permission.name, parent.relationName)}
+                  />{" "}
+                  from {parent.relationName} [{parent.parentTypes.join(", ")}]
                 </label>
               ))}
             </div>
           ))}
         </section>
       )}
-    </div>
+    </dialog>
   );
 }

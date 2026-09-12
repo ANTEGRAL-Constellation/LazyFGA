@@ -12,7 +12,7 @@ export function useMatrix(typeName: string): {
   removeRole(name: string): void;
   renameRole(from: string, to: string): void;
   setRoleAssignableBy(role: string, refs: SubjectRef[]): void;
-  addPermission(name: string): void;
+  addPermission(name: string, role: string): void;
   removePermission(name: string): void;
   renamePermission(from: string, to: string): void;
   toggleInherit(permission: string, parentRelation: string): void;
@@ -39,7 +39,7 @@ export function useMatrix(typeName: string): {
     renameRole: (from, to) => useModelStore.getState().renameRole(typeName, from, to),
     setRoleAssignableBy: (role, refs) =>
       useModelStore.getState().setRoleAssignableBy(typeName, role, refs),
-    addPermission: (name) => useModelStore.getState().addPermission(typeName, name),
+    addPermission: (name, role) => useModelStore.getState().addPermission(typeName, name, role),
     removePermission: (name) => useModelStore.getState().removePermission(typeName, name),
     renamePermission: (from, to) => useModelStore.getState().renamePermission(typeName, from, to),
     toggleInherit: (permission, parentRelation) =>

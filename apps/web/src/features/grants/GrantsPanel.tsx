@@ -1,178 +1,323 @@
 import type { GrantEntry } from "@lazyfga/shared";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useGrants, type GrantForm } from "./useGrants";
+import { useSessionStore } from "../../store/sessionStore";
 
-// 회수 가능한 행인가 — id에 :,#,*,공백이 있으면(예: 시드된 user:* 와일드카드) revoke가 400으로
-// 막히므로 버튼을 비활성화한다(목록 가시성은 유지하되 죽은 액션은 노출하지 않음, LFGA-20 review).
 const FORBIDDEN_IN_ID = /[:#*\s]/;
-function isRevocable(e: GrantEntry): boolean {
-  return !FORBIDDEN_IN_ID.test(e.subject.id) && !FORBIDDEN_IN_ID.test(e.resource.id);
+
+function isRevocable(entry: GrantEntry): boolean {
+  return !FORBIDDEN_IN_ID.test(entry.subject.id) && !FORBIDDEN_IN_ID.test(entry.resource.id);
 }
 
-// lazyfga-20: 구조적 권한 grant/revoke/list (admin 토큰 필요).
-// 발행본 모델에 정의된 직접 배정 가능 relation에만 동작한다(서버가 권위 검증).
-export function GrantsPanel(): JSX.Element {
-  const g = useGrants();
-  const f = g.form;
-  const set = (patch: Partial<GrantForm>): void => g.setForm({ ...f, ...patch });
+function subjectLabel(entry: GrantEntry): string {
+  return `${entry.subject.type}:${entry.subject.id}${entry.subject.relation ? `#${entry.subject.relation}` : ""}`;
+}
 
-  const subjectPreview = f.subjectRelation.trim()
-    ? `${f.subjectType}:${f.subjectId}#${f.subjectRelation}`
-    : `${f.subjectType}:${f.subjectId}`;
+export function GrantsPanel(): JSX.Element {
+  const grants = useGrants();
+  const [revokeTarget, setRevokeTarget] = useState<GrantEntry | "form">();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const token = useSessionStore((state) => state.token);
+  useEffect(() => {
+    if (revokeTarget) dialog.current?.showModal();
+  }, [revokeTarget]);
+  useEffect(() => {
+    const close = () => setRevokeTarget(undefined);
+    window.addEventListener("hashchange", close);
+    return () => window.removeEventListener("hashchange", close);
+  }, []);
+  useEffect(() => {
+    setRevokeTarget(undefined);
+  }, [token]);
+  const form = grants.form;
+  const set = (patch: Partial<GrantForm>): void => grants.setForm({ ...form, ...patch });
+  const subjectPreview = form.subjectRelation.trim()
+    ? `${form.subjectType.trim() || "subject"}:${form.subjectId.trim() || "id"}#${form.subjectRelation.trim()}`
+    : `${form.subjectType.trim() || "subject"}:${form.subjectId.trim() || "id"}`;
+  const tuplePreview = `${form.resourceType.trim() || "resource"}:${form.resourceId.trim() || "id"}#${
+    form.relation.trim() || "relation"
+  }@${subjectPreview}${form.conditionName.trim() ? ` (with ${form.conditionName.trim()})` : ""}`;
+
+  const confirmRevoke = (): void => {
+    const target = revokeTarget;
+    setRevokeTarget(undefined);
+    if (target === "form") void grants.revokeForm();
+    else if (target) void grants.revokeEntry(target);
+  };
+
+  const onGrant = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    void grants.grant();
+  };
 
   return (
-    <section className="lf-grants" data-testid="grants-panel">
-      <h2>
-        Grants <span className="lf-sub">structured grant / revoke (admin)</span>
-      </h2>
-
-      <label>
-        admin token
-        <input
-          type="password"
-          value={g.token}
-          onChange={(e) => g.setToken(e.target.value)}
-          placeholder="admin token"
-          data-testid="grants-token"
-        />
-      </label>
-
-      <fieldset className="lf-grants-form">
-        <legend>subject → relation @ resource</legend>
-        <div className="lf-row">
-          <input
-            value={f.subjectType}
-            onChange={(e) => set({ subjectType: e.target.value })}
-            placeholder="subject type (user)"
-            data-testid="grants-subject-type"
-          />
-          <input
-            value={f.subjectId}
-            onChange={(e) => set({ subjectId: e.target.value })}
-            placeholder="subject id"
-            data-testid="grants-subject-id"
-          />
-          <input
-            value={f.subjectRelation}
-            onChange={(e) => set({ subjectRelation: e.target.value })}
-            placeholder="userset relation (e.g. member) — optional"
-            data-testid="grants-subject-relation"
-          />
+    <section className="lf-grants" data-testid="grants-panel" aria-labelledby="relationships-title">
+      <header className="lf-panel-head">
+        <div>
+          <p className="lf-eyebrow">Tuple management</p>
+          <h2 id="relationships-title">Relationships</h2>
+          <p className="lf-sub">Grant, find, and revoke direct OpenFGA relationships.</p>
         </div>
-        <div className="lf-row">
-          <input
-            value={f.relation}
-            onChange={(e) => set({ relation: e.target.value })}
-            placeholder="relation (role, e.g. editor)"
-            data-testid="grants-relation"
-          />
-          <input
-            value={f.resourceType}
-            onChange={(e) => set({ resourceType: e.target.value })}
-            placeholder="resource type (document)"
-            data-testid="grants-resource-type"
-          />
-          <input
-            value={f.resourceId}
-            onChange={(e) => set({ resourceId: e.target.value })}
-            placeholder="resource id"
-            data-testid="grants-resource-id"
-          />
-        </div>
-        <div className="lf-row">
-          <input
-            value={f.conditionName}
-            onChange={(e) => set({ conditionName: e.target.value })}
-            placeholder="condition name (optional, lazyfga-14)"
-            data-testid="grants-condition"
-          />
-        </div>
-        <p className="lf-sub" data-testid="grants-preview">
-          <code>
-            {f.resourceType}:{f.resourceId}#{f.relation}@{subjectPreview}
-            {f.conditionName.trim() ? ` (with ${f.conditionName.trim()})` : ""}
-          </code>
+      </header>
+      {!grants.hasToken && (
+        <p className="lf-callout">
+          Add an admin token in Connection settings to manage relationships.
         </p>
-        <div className="lf-row">
-          <button onClick={() => void g.grant()} disabled={g.busy} data-testid="grants-grant">
-            Grant
-          </button>
-          <button onClick={() => void g.revokeForm()} disabled={g.busy} data-testid="grants-revoke">
-            Revoke
-          </button>
+      )}
+
+      <form className="lf-grants-form lf-card" onSubmit={onGrant}>
+        <fieldset disabled={grants.mutating}>
+          <div className="lf-panel-head">
+            <div>
+              <h3>Relationship</h3>
+              <p className="lf-muted">
+                Define one direct tuple. The published model remains the authority.
+              </p>
+            </div>
+          </div>
+          <div className="lf-form-grid">
+            <label className="lf-field">
+              Subject type
+              <input
+                value={form.subjectType}
+                onChange={(event) => set({ subjectType: event.target.value })}
+                placeholder="user"
+                data-testid="grants-subject-type"
+                autoComplete="off"
+              />
+            </label>
+            <label className="lf-field">
+              Subject ID
+              <input
+                value={form.subjectId}
+                onChange={(event) => set({ subjectId: event.target.value })}
+                placeholder="alice"
+                data-testid="grants-subject-id"
+                autoComplete="off"
+              />
+            </label>
+            <label className="lf-field">
+              Userset relation <span className="lf-muted">(optional)</span>
+              <input
+                value={form.subjectRelation}
+                onChange={(event) => set({ subjectRelation: event.target.value })}
+                placeholder="member"
+                data-testid="grants-subject-relation"
+                autoComplete="off"
+              />
+            </label>
+            <label className="lf-field">
+              Relation
+              <input
+                value={form.relation}
+                onChange={(event) => set({ relation: event.target.value })}
+                placeholder="editor"
+                data-testid="grants-relation"
+                autoComplete="off"
+              />
+            </label>
+            <label className="lf-field">
+              Resource type
+              <input
+                value={form.resourceType}
+                onChange={(event) => set({ resourceType: event.target.value })}
+                placeholder="document"
+                data-testid="grants-resource-type"
+                autoComplete="off"
+              />
+            </label>
+            <label className="lf-field">
+              Resource ID
+              <input
+                value={form.resourceId}
+                onChange={(event) => set({ resourceId: event.target.value })}
+                placeholder="brief-123"
+                data-testid="grants-resource-id"
+                autoComplete="off"
+              />
+            </label>
+            <label className="lf-field">
+              Condition <span className="lf-muted">(optional)</span>
+              <input
+                value={form.conditionName}
+                onChange={(event) => set({ conditionName: event.target.value })}
+                placeholder="business_hours"
+                data-testid="grants-condition"
+                autoComplete="off"
+              />
+            </label>
+          </div>
+          <div className="lf-callout">
+            <strong>Tuple preview</strong>
+            <code data-testid="grants-preview">{tuplePreview}</code>
+          </div>
+          <div className="lf-actions">
+            <button
+              className="lf-button-primary"
+              type="submit"
+              disabled={grants.busy}
+              data-testid="grants-grant"
+            >
+              {grants.busy ? "Working…" : "Grant relationship"}
+            </button>
+            <button
+              className="lf-button-danger"
+              type="button"
+              onClick={() => setRevokeTarget("form")}
+              disabled={grants.busy}
+              data-testid="grants-revoke"
+            >
+              Revoke this tuple
+            </button>
+          </div>
+        </fieldset>
+      </form>
+
+      <section className="lf-grants-search lf-card" aria-labelledby="relationship-search-title">
+        <div className="lf-panel-head">
+          <div>
+            <h3 id="relationship-search-title">Find relationships</h3>
+            <p className="lf-muted">Search is read-only and does not change the tuple above.</p>
+          </div>
+        </div>
+        <div className="lf-actions">
           <button
-            onClick={() => void g.listByResource()}
-            disabled={g.busy}
+            className="lf-button-ghost"
+            type="button"
+            onClick={() => void grants.listByResource()}
+            disabled={grants.busy}
             data-testid="grants-list-resource"
           >
-            List by resource
+            List for this resource
           </button>
           <button
-            onClick={() => void g.listBySubject()}
-            disabled={g.busy}
+            className="lf-button-ghost"
+            type="button"
+            onClick={() => void grants.listBySubject()}
+            disabled={grants.busy}
             data-testid="grants-list-subject"
           >
-            List by subject
+            List for this subject
           </button>
         </div>
-      </fieldset>
+      </section>
 
-      {g.status && (
-        <p className="lf-status" data-testid="grants-status">
-          {g.status}
+      {grants.status && (
+        <p className="lf-status" role="status" data-testid="grants-status">
+          {grants.status}
         </p>
       )}
-      {g.error && (
-        <p className="lf-parse-error" data-testid="grants-error">
-          {g.error}
+      {grants.error && (
+        <p className="lf-errors" role="alert" data-testid="grants-error">
+          {grants.error}
         </p>
       )}
 
-      {g.entries.length > 0 && (
-        <table className="lf-grants-table" data-testid="grants-table">
-          <thead>
-            <tr>
-              <th>subject</th>
-              <th>relation</th>
-              <th>resource</th>
-              <th>condition</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {g.entries.map((e, i) => (
-              <tr
-                key={`${e.resource.type}:${e.resource.id}#${e.relation}@${e.subject.type}:${e.subject.id}#${e.subject.relation ?? ""}:${i}`}
-              >
-                <td>
-                  <code>
-                    {e.subject.type}:{e.subject.id}
-                    {e.subject.relation ? `#${e.subject.relation}` : ""}
-                  </code>
-                </td>
-                <td>{e.relation}</td>
-                <td>
-                  <code>
-                    {e.resource.type}:{e.resource.id}
-                  </code>
-                </td>
-                <td>{e.condition?.name ?? ""}</td>
-                <td>
-                  <button
-                    className="lf-mini"
-                    onClick={() => void g.revokeEntry(e)}
-                    disabled={g.busy || !isRevocable(e)}
-                    title={
-                      isRevocable(e) ? "revoke" : "not revocable (wildcard/unsupported subject)"
-                    }
-                    data-testid={`grants-revoke-row-${i}`}
+      <section className="lf-grants-results" aria-labelledby="relationship-results-title">
+        <div className="lf-panel-head">
+          <div>
+            <h3 id="relationship-results-title">Results</h3>
+            <p className="lf-muted">Revoke only removes the displayed direct tuple.</p>
+          </div>
+        </div>
+        {!grants.hasSearched && !grants.error && (
+          <div className="lf-empty-state">
+            Search by resource or subject to inspect direct relationships.
+          </div>
+        )}
+        {grants.busy && grants.hasSearched && (
+          <p className="lf-muted" role="status">
+            Loading relationships…
+          </p>
+        )}
+        {grants.hasSearched && !grants.busy && !grants.error && grants.entries.length === 0 && (
+          <div className="lf-empty-state">No direct relationships match this search.</div>
+        )}
+        {grants.entries.length > 0 && (
+          <div className="lf-table-wrap">
+            <table className="lf-grants-table" data-testid="grants-table">
+              <thead>
+                <tr>
+                  <th scope="col">Subject</th>
+                  <th scope="col">Relation</th>
+                  <th scope="col">Resource</th>
+                  <th scope="col">Condition</th>
+                  <th scope="col">
+                    <span className="lf-sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {grants.entries.map((entry, index) => (
+                  <tr
+                    key={`${entry.resource.type}:${entry.resource.id}#${entry.relation}@${subjectLabel(entry)}`}
                   >
-                    revoke
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                    <td>
+                      <code>{subjectLabel(entry)}</code>
+                    </td>
+                    <td>{entry.relation}</td>
+                    <td>
+                      <code>
+                        {entry.resource.type}:{entry.resource.id}
+                      </code>
+                    </td>
+                    <td>{entry.condition?.name ?? "—"}</td>
+                    <td>
+                      <button
+                        className="lf-button-danger lf-grants-revoke"
+                        type="button"
+                        onClick={() => setRevokeTarget(entry)}
+                        disabled={grants.busy || !isRevocable(entry)}
+                        title={
+                          isRevocable(entry)
+                            ? "Revoke relationship"
+                            : "This wildcard or malformed tuple cannot be revoked through this API"
+                        }
+                        data-testid={`grants-revoke-row-${index}`}
+                      >
+                        Revoke
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {revokeTarget && (
+        <dialog
+          ref={dialog}
+          className="lf-dialog"
+          onCancel={() => setRevokeTarget(undefined)}
+          aria-labelledby="revoke-title"
+          aria-describedby="revoke-description"
+        >
+          <h3 id="revoke-title">Revoke relationship?</h3>
+          <p id="revoke-description">
+            This removes the direct tuple from the published authorization data. It cannot be undone
+            here.
+          </p>
+          <code>
+            {revokeTarget === "form"
+              ? tuplePreview
+              : `${revokeTarget.resource.type}:${revokeTarget.resource.id}#${revokeTarget.relation}@${subjectLabel(revokeTarget)}`}
+          </code>
+          <div className="lf-actions">
+            <button className="lf-button-danger" type="button" onClick={confirmRevoke}>
+              Revoke relationship
+            </button>
+            <button
+              className="lf-button-ghost"
+              type="button"
+              onClick={() => setRevokeTarget(undefined)}
+              autoFocus
+            >
+              Cancel
+            </button>
+          </div>
+        </dialog>
       )}
     </section>
   );

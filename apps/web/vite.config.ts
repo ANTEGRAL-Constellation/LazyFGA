@@ -7,6 +7,23 @@ const apiTarget = process.env.VITE_API_TARGET ?? "http://localhost:8787";
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            { name: "openfga", test: /node_modules[\\/](@openfga[\\/]|antlr4[\\/])/, priority: 20 },
+            { name: "graph", test: /node_modules[\\/]@xyflow[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     host: true,
     port: 5173,

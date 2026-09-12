@@ -1,7 +1,7 @@
 import type { ModelIR, ValidationError } from "@lazyfga/shared";
 import type { Coverage } from "@lazyfga/compiler";
-import type { Connection, Edge, NodeChange } from "@xyflow/react";
-import { useMemo } from "react";
+import type { Connection, Edge, EdgeChange, NodeChange } from "@xyflow/react";
+import { useMemo, useState } from "react";
 import { useModelStore } from "../../store/modelStore";
 import {
   advancedByType,
@@ -22,33 +22,78 @@ export function useModelGraph() {
 
   const addResource = useModelStore((s) => s.addResource);
   const addGroup = useModelStore((s) => s.addGroup);
+  const renameResource = useModelStore((s) => s.renameResource);
   const removeType = useModelStore((s) => s.removeType);
   const connectParent = useModelStore((s) => s.connectParent);
   const disconnectParent = useModelStore((s) => s.disconnectParent);
   const setPosition = useModelStore((s) => s.setPosition);
   const setSelected = useModelStore((s) => s.setSelected);
+  const [selectedNodes, setSelectedNodes] = useState<Set<string>>(() => new Set());
+  const [selectedEdges, setSelectedEdges] = useState<Set<string>>(() => new Set());
 
   const advanced = useMemo(() => advancedByType(coverage), [coverage]);
   const nodes = useMemo(
-    () => buildNodes(ir, positions, advanced, readOnly),
-    [ir, positions, advanced, readOnly],
+    () =>
+      buildNodes(ir, positions, advanced, readOnly).map((node) => ({
+        ...node,
+        selected: selectedNodes.has(node.id),
+      })),
+    [ir, positions, advanced, readOnly, selectedNodes],
   );
-  const edges = useMemo(() => buildEdges(ir), [ir]);
+  const edges = useMemo(
+    () => buildEdges(ir).map((edge) => ({ ...edge, selected: selectedEdges.has(edge.id) })),
+    [ir, selectedEdges],
+  );
 
   const onNodesChange = (changes: NodeChange<TypeNode>[]): void => {
-    for (const ch of changes) {
-      if (ch.type === "position" && ch.position) {
-        if (!readOnly) setPosition(ch.id, ch.position);
-      } else if (ch.type === "remove") {
-        removeType(ch.id); // store가 readOnly를 가드
+    const selections = changes.filter((change) => change.type === "select");
+    if (selections.length)
+      setSelectedNodes((previous) => {
+        const next = new Set(previous);
+        for (const change of selections) {
+          if (change.selected) next.add(change.id);
+          else next.delete(change.id);
+        }
+        return next;
+      });
+    for (const change of changes) {
+      if (change.type === "position" && change.position && !readOnly) {
+        setPosition(change.id, change.position);
+      } else if (change.type === "remove" && !readOnly) {
+        if (
+          window.confirm(
+            `Remove ${change.id}? Its roles, permissions, and dependent relationships will be deleted.`,
+          )
+        ) {
+          removeType(change.id);
+        }
       }
     }
   };
 
-  // 엣지 식별을 id 파싱이 아니라 edge.data/source/target에서 읽어 이름에 '|'가 있어도 안전.
+  const onEdgesChange = (changes: EdgeChange[]): void => {
+    const selections = changes.filter((change) => change.type === "select");
+    if (selections.length)
+      setSelectedEdges((previous) => {
+        const next = new Set(previous);
+        for (const change of selections) {
+          if (change.selected) next.add(change.id);
+          else next.delete(change.id);
+        }
+        return next;
+      });
+  };
+
   const onEdgesDelete = (deleted: Edge<ParentEdgeData>[]): void => {
-    for (const e of deleted) {
-      disconnectParent(e.source, e.data?.relationName ?? "parent", e.target);
+    if (readOnly || deleted.length === 0) return;
+    if (
+      !window.confirm(
+        "Remove the selected parent relationship? Permissions that only inherit through it will be updated.",
+      )
+    )
+      return;
+    for (const edge of deleted) {
+      disconnectParent(edge.source, edge.data?.relationName ?? "parent", edge.target);
     }
   };
 
@@ -67,9 +112,11 @@ export function useModelGraph() {
     addResource,
     addGroup,
     removeType,
+    renameResource,
     connectParent,
     disconnectParent,
     onNodesChange,
+    onEdgesChange,
     onEdgesDelete,
     onConnect,
     selectType: setSelected,

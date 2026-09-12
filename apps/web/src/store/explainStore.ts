@@ -5,13 +5,20 @@ export interface Highlight {
   edges: string[];
 }
 
+const EMPTY_HIGHLIGHT: Highlight = { nodes: [], edges: [] };
+
 interface ExplainStore {
   highlight: Highlight;
-  setHighlight(h: Highlight): void;
+  owner: string | null;
+  setHighlight(owner: string, highlight: Highlight): void;
+  clearHighlight(owner: string): void;
 }
 
-/** explain 결과의 캔버스 강조 대상(model 스토어와 분리해 결합도 최소화). */
+/** Evaluation paths highlight model nodes and edges without coupling the model store to PDP state. */
 export const useExplainStore = create<ExplainStore>((set) => ({
-  highlight: { nodes: [], edges: [] },
-  setHighlight: (highlight) => set({ highlight }),
+  highlight: EMPTY_HIGHLIGHT,
+  owner: null,
+  setHighlight: (owner, highlight) => set({ owner, highlight }),
+  clearHighlight: (owner) =>
+    set((state) => (state.owner === owner ? { owner: null, highlight: EMPTY_HIGHLIGHT } : state)),
 }));

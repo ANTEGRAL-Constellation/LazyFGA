@@ -1,170 +1,305 @@
 import { useExplain } from "../explain/useExplain";
-import { usePlayground, type TestCase } from "./usePlayground";
+import { contextFromCase, usePlayground, type CaseResult, type TestCase } from "./usePlayground";
 
-// lazyfga-18: 인가 어서션을 그 자리에서 여러 건 테스트. 발행본 모델/정책 기준 평가(읽기 전용).
-// tuple 데이터는 IdP 동기화/시드로 채운다(Q4=A). 케이스별 explain은 lazyfga-12를 재사용.
+const expectedToSelect = (expected: boolean | undefined): string =>
+  expected === undefined ? "" : expected ? "allow" : "deny";
+const selectToExpected = (value: string): boolean | undefined =>
+  value === "" ? undefined : value === "allow";
 
-const expectedToSelect = (e: boolean | undefined): string =>
-  e === undefined ? "" : e ? "allow" : "deny";
-const selectToExpected = (s: string): boolean | undefined => (s === "" ? undefined : s === "allow");
+function resultLabel(result: CaseResult | undefined, running: boolean): string {
+  if (!result) return running ? "Running" : "Not run";
+  if (result.error) return "Error";
+  return result.decision ? "ALLOW" : "DENY";
+}
 
 export function PlaygroundPanel(): JSX.Element {
-  const pg = usePlayground();
+  const playground = usePlayground();
   const explain = useExplain();
-
-  // 토큰은 playground·explain이 공유(둘 다 evaluate 호출).
-  const setToken = (t: string): void => {
-    pg.setToken(t);
-    explain.setToken(t);
+  const update = (index: number, patch: Partial<TestCase>): void => {
+    explain.invalidate();
+    playground.setCases(
+      playground.cases.map((testCase, current) =>
+        current === index ? { ...testCase, ...patch } : testCase,
+      ),
+    );
   };
-
-  const update = (i: number, patch: Partial<TestCase>): void =>
-    pg.setCases(pg.cases.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
-
-  const addCase = (): void =>
-    pg.setCases([
-      ...pg.cases,
-      { subject: { type: "user", id: "" }, action: { name: "" }, resource: { type: "", id: "" } },
+  const addCase = (): void => {
+    explain.invalidate();
+    playground.setCases([
+      ...playground.cases,
+      {
+        subject: { type: "user", id: "" },
+        action: { name: "" },
+        resource: { type: "", id: "" },
+        contextText: "{}",
+      },
     ]);
-  const removeCase = (i: number): void => pg.setCases(pg.cases.filter((_, idx) => idx !== i));
+  };
+  const removeCase = (index: number): void => {
+    explain.invalidate();
+    playground.setCases(playground.cases.filter((_, current) => current !== index));
+  };
 
   return (
     <section className="lf-pg" data-testid="playground-panel">
-      <h2>
-        Playground <span className="lf-sub">test assertions (published model)</span>
-      </h2>
-
-      <label className="lf-pg-token">
-        token
-        <input
-          type="password"
-          value={pg.token}
-          onChange={(e) => setToken(e.target.value)}
-          onBlur={() => void pg.loadPolicyOptions()}
-          placeholder="service or admin token"
-          data-testid="pg-token"
-        />
-      </label>
-
+      <div className="lf-panel-head">
+        <div>
+          <p className="lf-eyebrow">Assertion runner</p>
+          <h2>Playground</h2>
+          <p className="lf-sub">Test allow and deny assertions against the published model.</p>
+        </div>
+        <div className="lf-actions">
+          <button className="lf-button-ghost" type="button" onClick={addCase} data-testid="pg-add">
+            Add assertion
+          </button>
+          <button
+            className="lf-button-primary"
+            type="button"
+            onClick={() => void playground.runAll()}
+            disabled={playground.running || !playground.token || playground.cases.length === 0}
+            data-testid="pg-run"
+          >
+            {playground.running ? "Running assertions…" : "Run assertions"}
+          </button>
+        </div>
+      </div>
+      {!playground.token && (
+        <p className="lf-callout" data-testid="pg-token-hint">
+          Add an admin/service token in Connection settings before evaluating.
+        </p>
+      )}
+      {playground.policyOptionsError && (
+        <p className="lf-callout" role="status">
+          {playground.policyOptionsError}
+        </p>
+      )}
+      {playground.storageError && (
+        <p className="lf-errors" role="alert">
+          {playground.storageError}
+        </p>
+      )}
+      <p className="lf-muted lf-pg-note">
+        Results are evaluated against the published model, not the unsaved draft. Policy suggestions
+        are optional; type an action and resource type when using a service token.
+      </p>
       <datalist id="pg-actions">
-        {pg.policyOptions.actions.map((a) => (
-          <option key={a} value={a} />
+        {playground.policyOptions.actions.map((action) => (
+          <option key={action} value={action} />
         ))}
       </datalist>
       <datalist id="pg-restypes">
-        {pg.policyOptions.resourceTypes.map((t) => (
-          <option key={t} value={t} />
+        {playground.policyOptions.resourceTypes.map((resourceType) => (
+          <option key={resourceType} value={resourceType} />
         ))}
       </datalist>
-
-      <div className="lf-pg-cases" data-testid="pg-cases">
-        {pg.cases.map((c, i) => (
-          <div className="lf-pg-case lf-row" key={i} data-testid={`pg-case-${i}`}>
-            <input
-              value={c.subject.type}
-              placeholder="subj type"
-              onChange={(e) => update(i, { subject: { ...c.subject, type: e.target.value } })}
-              data-testid={`pg-subjtype-${i}`}
-            />
-            <input
-              value={c.subject.id}
-              placeholder="subject id"
-              onChange={(e) => update(i, { subject: { ...c.subject, id: e.target.value } })}
-              data-testid={`pg-subject-${i}`}
-            />
-            <input
-              value={c.action.name}
-              list="pg-actions"
-              placeholder="action"
-              onChange={(e) => update(i, { action: { name: e.target.value } })}
-              data-testid={`pg-action-${i}`}
-            />
-            <input
-              value={c.resource.type}
-              list="pg-restypes"
-              placeholder="res type"
-              onChange={(e) => update(i, { resource: { ...c.resource, type: e.target.value } })}
-              data-testid={`pg-restype-${i}`}
-            />
-            <input
-              value={c.resource.id}
-              placeholder="res id"
-              onChange={(e) => update(i, { resource: { ...c.resource, id: e.target.value } })}
-              data-testid={`pg-resid-${i}`}
-            />
-            <select
-              value={expectedToSelect(c.expected)}
-              onChange={(e) => update(i, { expected: selectToExpected(e.target.value) })}
-              data-testid={`pg-expected-${i}`}
-            >
-              <option value="">expect: any</option>
-              <option value="allow">allow</option>
-              <option value="deny">deny</option>
-            </select>
-            <span className="lf-pg-result" data-testid={`pg-result-${i}`}>
-              {pg.results[i]?.error
-                ? `err`
-                : pg.results[i]?.decision === undefined
-                  ? ""
-                  : pg.results[i]!.decision
-                    ? "ALLOW"
-                    : "DENY"}
-              {pg.results[i]?.pass === true && " ✓"}
-              {pg.results[i]?.pass === false && " ✗"}
-            </span>
-            <button
-              disabled={!pg.token}
-              onClick={() =>
-                void explain.run({
-                  subject: c.subject,
-                  action: c.action,
-                  resource: c.resource,
-                  context: c.context,
-                })
-              }
-              data-testid={`pg-explain-${i}`}
-              title="explain on canvas"
-            >
-              ?
-            </button>
-            <button onClick={() => removeCase(i)} data-testid={`pg-del-${i}`}>
-              ✕
-            </button>
-          </div>
-        ))}
-        <div className="lf-row">
-          <button onClick={addCase} data-testid="pg-add">
-            + case
-          </button>
-          <button
-            onClick={() => void pg.runAll()}
-            disabled={pg.running || !pg.token}
-            data-testid="pg-run"
-          >
-            {pg.running ? "running..." : "Run all"}
-          </button>
-          {!pg.token && (
-            <span className="lf-sub" data-testid="pg-token-hint">
-              enter a service/admin token to run
-            </span>
-          )}
+      {playground.cases.length === 0 ? (
+        <div className="lf-empty-state">
+          No assertions yet. Add an assertion to evaluate the published model.
         </div>
-      </div>
-
-      <p className="lf-sub lf-pg-note">
-        Evaluates the published model. Tuples come from IdP sync or seed scripts; with no tuples
-        every case is DENY (expected). Explain highlights the current canvas, which may differ from
-        the published model that was evaluated.
-      </p>
-
-      {explain.error && <p className="lf-parse-error">{explain.error}</p>}
+      ) : (
+        <div className="lf-table-wrap" data-testid="pg-cases">
+          <table className="lf-pg-table">
+            <thead>
+              <tr>
+                <th scope="col">Subject</th>
+                <th scope="col">Action</th>
+                <th scope="col">Resource</th>
+                <th scope="col">Context</th>
+                <th scope="col">Expected outcome</th>
+                <th scope="col">Result</th>
+                <th scope="col">
+                  <span className="lf-sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {playground.cases.map((testCase, index) => {
+                const context = contextFromCase(testCase);
+                const result = playground.results[index];
+                return (
+                  <tr key={index} data-testid={`pg-case-${index}`}>
+                    <td>
+                      <div className="lf-pg-fields">
+                        <label className="lf-sr-only" htmlFor={`pg-subjtype-${index}`}>
+                          Subject type
+                        </label>
+                        <input
+                          id={`pg-subjtype-${index}`}
+                          value={testCase.subject.type}
+                          placeholder="Type"
+                          onChange={(event) =>
+                            update(index, {
+                              subject: { ...testCase.subject, type: event.target.value },
+                            })
+                          }
+                          data-testid={`pg-subjtype-${index}`}
+                        />
+                        <label className="lf-sr-only" htmlFor={`pg-subject-${index}`}>
+                          Subject ID
+                        </label>
+                        <input
+                          id={`pg-subject-${index}`}
+                          value={testCase.subject.id}
+                          placeholder="ID"
+                          onChange={(event) =>
+                            update(index, {
+                              subject: { ...testCase.subject, id: event.target.value },
+                            })
+                          }
+                          data-testid={`pg-subject-${index}`}
+                        />
+                      </div>
+                    </td>
+                    <td>
+                      <label className="lf-sr-only" htmlFor={`pg-action-${index}`}>
+                        Action
+                      </label>
+                      <input
+                        id={`pg-action-${index}`}
+                        value={testCase.action.name}
+                        list="pg-actions"
+                        placeholder="read"
+                        onChange={(event) =>
+                          update(index, { action: { name: event.target.value } })
+                        }
+                        data-testid={`pg-action-${index}`}
+                      />
+                    </td>
+                    <td>
+                      <div className="lf-pg-fields">
+                        <label className="lf-sr-only" htmlFor={`pg-restype-${index}`}>
+                          Resource type
+                        </label>
+                        <input
+                          id={`pg-restype-${index}`}
+                          value={testCase.resource.type}
+                          list="pg-restypes"
+                          placeholder="Type"
+                          onChange={(event) =>
+                            update(index, {
+                              resource: { ...testCase.resource, type: event.target.value },
+                            })
+                          }
+                          data-testid={`pg-restype-${index}`}
+                        />
+                        <label className="lf-sr-only" htmlFor={`pg-resid-${index}`}>
+                          Resource ID
+                        </label>
+                        <input
+                          id={`pg-resid-${index}`}
+                          value={testCase.resource.id}
+                          placeholder="ID"
+                          onChange={(event) =>
+                            update(index, {
+                              resource: { ...testCase.resource, id: event.target.value },
+                            })
+                          }
+                          data-testid={`pg-resid-${index}`}
+                        />
+                      </div>
+                    </td>
+                    <td>
+                      <label className="lf-sr-only" htmlFor={`pg-context-${index}`}>
+                        Request context JSON object
+                      </label>
+                      <textarea
+                        id={`pg-context-${index}`}
+                        className="lf-pg-context"
+                        value={testCase.contextText ?? "{}"}
+                        onChange={(event) => update(index, { contextText: event.target.value })}
+                        aria-invalid={!!context.error}
+                        aria-describedby={context.error ? `pg-context-error-${index}` : undefined}
+                        data-testid={`pg-context-${index}`}
+                        rows={3}
+                      />
+                      {context.error && (
+                        <p id={`pg-context-error-${index}`} className="lf-parse-error" role="alert">
+                          {context.error}
+                        </p>
+                      )}
+                    </td>
+                    <td>
+                      <label className="lf-sr-only" htmlFor={`pg-expected-${index}`}>
+                        Expected outcome
+                      </label>
+                      <select
+                        id={`pg-expected-${index}`}
+                        value={expectedToSelect(testCase.expected)}
+                        onChange={(event) =>
+                          update(index, { expected: selectToExpected(event.target.value) })
+                        }
+                        data-testid={`pg-expected-${index}`}
+                      >
+                        <option value="">Any outcome</option>
+                        <option value="allow">Allow</option>
+                        <option value="deny">Deny</option>
+                      </select>
+                    </td>
+                    <td>
+                      <output
+                        className={`lf-pg-result ${result?.error ? "lf-pg-result-error" : result?.pass === true ? "lf-status" : result?.pass === false ? "lf-errors" : ""}`}
+                        data-testid={`pg-result-${index}`}
+                        aria-live="polite"
+                      >
+                        {resultLabel(result, playground.running)}
+                        {result?.pass === true && " — matches expected outcome"}
+                        {result?.pass === false && " — differs from expected outcome"}
+                        {result?.error && ` — ${result.error}`}
+                      </output>
+                    </td>
+                    <td>
+                      <div className="lf-pg-case-actions">
+                        <button
+                          className="lf-button-ghost"
+                          type="button"
+                          onClick={() => {
+                            if (!context.error)
+                              void explain.run({
+                                subject: testCase.subject,
+                                action: testCase.action,
+                                resource: testCase.resource,
+                                context: context.context,
+                              });
+                          }}
+                          disabled={!playground.token || !!context.error || explain.loading}
+                          data-testid={`pg-explain-${index}`}
+                        >
+                          Explain
+                        </button>
+                        <button
+                          className="lf-button-danger"
+                          type="button"
+                          onClick={() => removeCase(index)}
+                          data-testid={`pg-del-${index}`}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {explain.error && (
+        <p className="lf-errors" role="alert">
+          {explain.error}
+        </p>
+      )}
       {explain.result && (
-        <div className="lf-pg-explain" data-testid="pg-explain-result">
+        <section
+          className="lf-pg-explain lf-card"
+          data-testid="pg-explain-result"
+          aria-live="polite"
+        >
+          <p className="lf-eyebrow">Published evaluation</p>
           <span className={`lf-decision ${explain.result.decision ? "allow" : "deny"}`}>
             {explain.result.decision ? "ALLOW" : "DENY"}
           </span>
-          <span className="lf-explain-text"> {explain.result.text}</span>
-        </div>
+          <p className="lf-explain-text">{explain.result.text}</p>
+        </section>
       )}
     </section>
   );

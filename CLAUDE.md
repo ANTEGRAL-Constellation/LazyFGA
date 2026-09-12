@@ -29,9 +29,10 @@ lazyfga/
 │  │  ├─ nginx.conf           # SPA + 같은 출처 /api 프록시(→ lazyfga-api:8787, /api prefix strip)
 │  │  └─ src/
 │  │     ├─ main.tsx · App.tsx · index.css
-│  │     ├─ store/            # modelStore · explainStore (zustand)
+│  │     ├─ lib/              # api: same-origin requests, bounded timeouts, actionable errors
+│  │     ├─ store/            # modelStore · explainStore · sessionStore (memory-only credentials)
 │  │     └─ features/         # model-canvas · permission-matrix · explain
-│  │                          #   · condition-builder · playground · grants(LFGA-20) · audit
+│  │                          #   · condition-builder · playground · grants(LFGA-20) · audit · publish
 │  └─ api/                    # ★ Go 백엔드(LFGA-22~27에서 TS(Hono/Bun) 전체 대체; chi + pgx)
 │     ├─ Dockerfile           # golang:1.25 → distroless static (+`healthcheck` 바이너리 모드)
 │     ├─ go.mod · go.sum      # module github.com/antegral-constellation/lazyfga/api
